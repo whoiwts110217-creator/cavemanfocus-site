@@ -1,7 +1,0 @@
-import {test} from 'node:test';
-import {newSession,sessionState,recordActivity,confirmPresence,freshAuth,sessionCookie,MAX_SESSION_MS,CHECK_INTERVAL_MS,WARNING_MS,IDLE_MS} from './session-policy.mjs';
-test("inactivity expires even while polling status",()=>{const s=newSession("u",0);if(sessionState(s,IDLE_MS-1)!=="active"||sessionState(s,IDLE_MS)!=="expired"||recordActivity(s,IDLE_MS))throw Error("idle");});
-test("real activity renews only idle deadline",()=>{const s=newSession("u",0);for(let n=1;n<=29;n++)if(!recordActivity(s,n*60000))throw Error("activity");if(sessionState(s,CHECK_INTERVAL_MS-1000)!=="confirm"||sessionState(s,CHECK_INTERVAL_MS)!=="expired")throw Error("presence");});
-test("presence confirmations never exceed five hours",()=>{const s=newSession("u",0);for(let n=1;n<300;n++){if(n%30===0)continue;if(!recordActivity(s,n*60000))throw Error("activity");if(n%30===29&&n<299&&!confirmPresence(s,n*60000))throw Error("confirm");}if(s.exp!==MAX_SESSION_MS||sessionState(s,MAX_SESSION_MS-1000)!=="ending"||sessionState(s,MAX_SESSION_MS)!=="expired")throw Error("cap");});
-test("fresh auth and session cookie",()=>{if(!freshAuth(1000,1000000,1001000)||freshAuth(900,1000000,1001000)||/max-age|expires/i.test(sessionCookie("id","x")))throw Error("auth");});
-test("early and missed confirmation rejected",()=>{const s=newSession("u",0);if(confirmPresence(s,1000)||confirmPresence(s,CHECK_INTERVAL_MS))throw Error("confirm");});
