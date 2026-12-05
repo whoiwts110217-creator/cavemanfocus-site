@@ -3,6 +3,7 @@ import {createServer} from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
+import {newSession,sessionState,confirmPresence,freshAuth,sessionCookie as browserSessionCookie} from './session-policy.mjs';
 const env=process.env;
 const client=env.OPENAI_OAUTH_CLIENT_ID;
 const method=env.OPENAI_OAUTH_TOKEN_AUTH_METHOD;
@@ -22,26 +23,26 @@ const equals=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.lengt
 const cookie=(name,value,age)=>name+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age;
 const cookies=req=>Object.fromEntries((req.headers.cookie||'').split(';').map(s=>s.trim().split('=')).filter(a=>a.length===2));
 const txnCookie='__Host-rhf-txn', sessionCookie='__Host-rhf-session';
-const pendingMarkup="<p><strong>ChatGPT sign-in — activation pending.</strong> OpenAI OAuth client approval and a private application server are required.</p><button type=\"button\" disabled style=\"display:block;width:100%;border:1px solid #68717d;border-radius:9px;padding:13px;background:#272d35;color:#e4e8ed;font:inherit;font-weight:700\">Continue with ChatGPT (not active)</button>";
-const portal=readFileSync(new URL('../index.html',import.meta.url),'utf8').replace(pendingMarkup,'<p>Private test workspace. Sign in using your authorized ChatGPT account.</p><a class="action" data-oai-siwc-button href="/auth/openai/start">Continue with ChatGPT</a>');
+const portal='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RHF private test sign-in</title><h1>Red Hawk Fab — private test workspace</h1><p>Fresh login required. Five-hour maximum; confirm presence every thirty minutes.</p><a data-oai-siwc-button href="/auth/openai/start">Log in with ChatGPT</a><p>Synthetic information only.</p></html>';
 const assessment=readFileSync(new URL('../rhf-demo/index.html',import.meta.url),'utf8');
 function base(res){res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Strict-Transport-Security','max-age=31536000');}
 function send(res,status,body,html=false){res.writeHead(status,{'Content-Type':html?'text/html; charset=utf-8':'text/plain; charset=utf-8'});res.end(body)}
 function redirect(res,location){res.writeHead(303,{Location:location});res.end()}
-function cleanup(){const now=Date.now();for(const [k,v] of transactions)if(v.exp<=now)transactions.delete(k);for(const [k,v] of sessions)if(v.exp<=now||v.idle<=now)sessions.delete(k)}
+function cleanup(){const now=Date.now();for(const [k,v] of transactions)if(v.exp<=now)transactions.delete(k);for(const [k,v] of sessions)if(sessionState(v,now)==='expired')sessions.delete(k)}
 let boundSubject=pinnedSubject;
 const app=createServer(async(req,res)=>{
  base(res);cleanup();
  const u=new URL(req.url,origin), c=cookies(req);
  if(req.headers.host!=='cavemanfocus.com')return send(res,400,'Invalid host');
- if(u.pathname==='/'&&req.method==='GET')return send(res,200,portal,true);
+ if(u.pathname==='/'&&req.method==='GET'){sessions.delete(c[sessionCookie]);res.setHeader('Set-Cookie',cookie(sessionCookie,'',0));return send(res,200,portal,true);}
  if(u.pathname==='/rhf-demo/'&&req.method==='GET')return send(res,200,assessment,true);
  if(u.pathname==='/auth/openai/start'&&req.method==='GET'){
    if(transactions.size>=512)return send(res,429,'Try again later.');
    transactions.delete(c[txnCookie]);
    const key=rand(), verifier=rand(), state=rand(), nonce=rand();
-   transactions.set(key,{verifier,state,nonce,exp:Date.now()+600000});
-   res.setHeader('Set-Cookie',cookie(txnCookie,key,600));
+   transactions.set(key,{verifier,state,nonce,started:Date.now(),exp:Date.now()+600000});
+   sessions.delete(c[sessionCookie]);
+   res.setHeader('Set-Cookie',[cookie(txnCookie,key,600),cookie(sessionCookie,'',0)]);
    const target=new URL(issuer+'/api/accounts/authorize');
    target.search=new URLSearchParams({client_id:client,redirect_uri:callback,response_type:'code',scope:'openid profile email',state,nonce,code_challenge:createHash('sha256').update(verifier).digest('base64url'),code_challenge_method:'S256'}).toString();
    return redirect(res,target.href);
@@ -59,13 +60,14 @@ const app=createServer(async(req,res)=>{
      if(!result.ok)throw Error('Token exchange failed');
      const tokens=await result.json();
      const {payload:p}=await jwtVerify(tokens.id_token,jwks,{issuer,audience:client,algorithms:['RS256'],requiredClaims:['sub','exp','iat','nonce'],clockTolerance:5});
+     if(!freshAuth(p.auth_time,tx.started))return send(res,401,'A fresh ChatGPT authentication is required. Sign out of ChatGPT and retry.');
      if(!equals(p.nonce,tx.nonce)||typeof p.sub!=='string'||!p.sub.trim()||p.email_verified!==true||typeof p.email!=='string'||p.email.trim().toLowerCase()!==allowed||(boundSubject&&p.sub!==boundSubject))return send(res,403,'Account not authorized.');
      if(Array.isArray(p.aud)&&p.aud.length>1&&p.azp!==client)return send(res,403,'Account not authorized.');
      boundSubject=p.sub;
      if(sessions.size>=512)return send(res,429,'Try again later.');
      sessions.delete(c[sessionCookie]);const sid=rand();
-     sessions.set(sid,{sub:p.sub,exp:Date.now()+3600000,idle:Date.now()+300000});
-     res.setHeader('Set-Cookie',[cookie(txnCookie,'',0),cookie(sessionCookie,sid,3600)]);
+     sessions.set(sid,newSession(p.sub));
+     res.setHeader('Set-Cookie',[cookie(txnCookie,'',0),browserSessionCookie(sessionCookie,sid)]);
      return redirect(res,'/app');
    }catch{return send(res,401,'Sign-in verification failed. Return to the homepage to retry.');}
  }
@@ -73,11 +75,24 @@ const app=createServer(async(req,res)=>{
    if(req.headers.origin!==origin)return send(res,403,'Origin not authorized.');
    sessions.delete(c[sessionCookie]);res.setHeader('Set-Cookie',cookie(sessionCookie,'',0));return redirect(res,'/');
  }
+ const s=sessions.get(c[sessionCookie]);
+ const valid=s&&s.sub===boundSubject&&sessionState(s)!=='expired';
+ if(u.pathname==='/auth/status'&&req.method==='GET'){
+   if(!valid)return send(res,401,'expired');
+   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({state:sessionState(s),expires:s.exp,checkDue:s.checkDue}));
+ }
+ if(u.pathname==='/auth/confirm'&&req.method==='POST'){
+   if(req.headers.origin!==origin||!valid)return send(res,403,'Not authorized');
+   if(!confirmPresence(s))return send(res,409,'Confirmation not due');
+   return send(res,200,'Confirmed');
+ }
+ if(u.pathname==='/auth/session-client.js'&&req.method==='GET'){
+   res.setHeader('Content-Type','text/javascript; charset=utf-8');return res.end(readFileSync(new URL('./session-client.js',import.meta.url),'utf8'));
+ }
  if(['/app','/app/assessment'].includes(u.pathname)&&req.method==='GET'){
-   const s=sessions.get(c[sessionCookie]);if(!s||s.sub!==boundSubject)return redirect(res,'/');
-   s.idle=Math.min(s.exp,Date.now()+300000);
-   if(u.pathname==='/app/assessment')return send(res,200,assessment,true);
-   return send(res,200,'<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RHF private test</title><h1>RHF — authorized test session</h1><p>Synthetic information only. No company data storage is available.</p><p><a href="/app/assessment">Open test assessment</a></p><form method="post" action="/auth/logout"><button>Sign out</button></form></html>',true);
+   if(!valid)return redirect(res,'/');
+   if(u.pathname==='/app/assessment')return send(res,200,assessment.replace("script-src 'unsafe-inline'","script-src 'unsafe-inline' 'self'").replace("connect-src 'none'","connect-src 'self'").replace("form-action 'none'","form-action 'self'").replace('</body>',"<script src=\"/auth/session-client.js\" defer></script>"+'</body>'),true);
+   return send(res,200,"<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>RHF private test</title><h1>RHF — authorized test session</h1><p>Synthetic information only. No company data storage is available.</p><p><a href=\"/app/assessment\">Open test assessment</a></p><form method=\"post\" action=\"/auth/logout\"><button>Sign out</button></form><script src=\"/auth/session-client.js\" defer></script></html>",true);
  }
  return send(res,404,'Not found');
 });

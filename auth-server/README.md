@@ -1,6 +1,6 @@
 # RHF ChatGPT identity integration — prototype only
 
-The GitHub Pages homepage shows a disabled sign-in control until a real backend is deployed. The public demo remains public and synthetic-only. The new Node server is a reference implementation, not deployed or production approved.
+The GitHub Pages homepage currently links to the existing Cloud HQ site. Its sessions are outside this server's control. The public demo remains public and synthetic-only. The new Node server is a reference implementation, not deployed or production approved.
 
 ## Activation gates
 1. Request an approved website OAuth client through https://developers.openai.com/siwc/request-client-id (limited trial). Register exactly https://cavemanfocus.com/auth/openai/callback. Confirm discovery endpoints and registered token authentication method.
@@ -12,3 +12,9 @@ The GitHub Pages homepage shows a disabled sign-in control until a real backend 
 The prototype requests identity scopes only; it cannot access ChatGPT conversations or plan resources. No CUI/ITAR/security evidence or sensitive records allowed. This is a development roadmap, not a statement of CMMC, NIST or ISO compliance.
 
 Reference: https://developers.openai.com/siwc/website
+
+## Session policy
+- Fresh provider authentication: check verified auth_time against transaction start; reject stale or missing authentication time. If the provider reuses its login, the user must sign out and retry. Forced provider reauthentication support has not been confirmed.
+- Session cookie without expiration or remember-me, server session in memory only, no retained OAuth tokens. Visiting the sign-in homepage revokes the current local session. Browser session restoration can preserve session cookies; closing a tab alone is not a guaranteed logout.
+- Hard five-hour maximum. Presence check every 30 minutes, with a one-minute warning. No passive request extends a session; missed confirmation revokes server access. Protected routes and status checks enforce expiry. The existing demo is still public and uses synthetic local records only.
+- Run npm test and npm run check. Real OAuth, browser behavior, multi-tab behavior, security notification handling, and production hosting remain unverified. No CUI or ITAR.
