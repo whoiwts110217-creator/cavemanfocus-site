@@ -10,3 +10,5 @@ The homepage now links to the same protected Cloud HQ Workbench used by SPHERE a
 
 ## Requested RHF session controls
 The dedicated, undeployed auth-server implements a fresh-login gate, session-only cookie, five-hour absolute limit, and an explicit 30-minute presence confirmation. The current public homepage documents this as pending. Existing ChatGPT Sites sessions are unaffected. See auth-server/README.md for limits and tests.
+
+The requested inactivity refinement is five minutes idle, with best-effort immediate RHF session revocation on tab hiding/closure. The portal documents the policy but cannot revoke Cloud HQ sessions. See the undeployed auth-server for implementation.

@@ -3,7 +3,7 @@ import {createServer} from 'node:http';
 import {randomBytes,createHash,timingSafeEqual} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createRemoteJWKSet,jwtVerify} from 'jose';
-import {newSession,sessionState,confirmPresence,freshAuth,sessionCookie as browserSessionCookie} from './session-policy.mjs';
+import {newSession,sessionState,recordActivity,confirmPresence,freshAuth,IDLE_MS,sessionCookie as browserSessionCookie} from './session-policy.mjs';
 const env=process.env;
 const client=env.OPENAI_OAUTH_CLIENT_ID;
 const method=env.OPENAI_OAUTH_TOKEN_AUTH_METHOD;
@@ -23,7 +23,7 @@ const equals=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.lengt
 const cookie=(name,value,age)=>name+'='+value+'; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age='+age;
 const cookies=req=>Object.fromEntries((req.headers.cookie||'').split(';').map(s=>s.trim().split('=')).filter(a=>a.length===2));
 const txnCookie='__Host-rhf-txn', sessionCookie='__Host-rhf-session';
-const portal='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RHF private test sign-in</title><h1>Red Hawk Fab — private test workspace</h1><p>Fresh login required. Five-hour maximum; confirm presence every thirty minutes.</p><a data-oai-siwc-button href="/auth/openai/start">Log in with ChatGPT</a><p>Synthetic information only.</p></html>';
+const portal='<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>RHF private test sign-in</title><h1>Red Hawk Fab — private test workspace</h1><p>Fresh login required. Five-hour maximum; confirm presence every thirty minutes. Five minutes without interaction, leaving the tab, or closing the page ends your RHF session.</p><a data-oai-siwc-button href="/auth/openai/start">Log in with ChatGPT</a><p>Synthetic information only.</p></html>';
 const assessment=readFileSync(new URL('../rhf-demo/index.html',import.meta.url),'utf8');
 function base(res){res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Strict-Transport-Security','max-age=31536000');}
 function send(res,status,body,html=false){res.writeHead(status,{'Content-Type':html?'text/html; charset=utf-8':'text/plain; charset=utf-8'});res.end(body)}
@@ -68,18 +68,26 @@ const app=createServer(async(req,res)=>{
      sessions.delete(c[sessionCookie]);const sid=rand();
      sessions.set(sid,newSession(p.sub));
      res.setHeader('Set-Cookie',[cookie(txnCookie,'',0),browserSessionCookie(sessionCookie,sid)]);
-     return redirect(res,'/app');
+     return redirect(res,'/app/assessment');
    }catch{return send(res,401,'Sign-in verification failed. Return to the homepage to retry.');}
  }
  if(u.pathname==='/auth/logout'&&req.method==='POST'){
    if(req.headers.origin!==origin)return send(res,403,'Origin not authorized.');
    sessions.delete(c[sessionCookie]);res.setHeader('Set-Cookie',cookie(sessionCookie,'',0));return redirect(res,'/');
  }
+ if(u.pathname==='/auth/close'&&req.method==='POST'){
+   if(req.headers.origin!==origin)return send(res,403,'Origin not authorized.');
+   sessions.delete(c[sessionCookie]);res.setHeader('Set-Cookie',cookie(sessionCookie,'',0));res.writeHead(204);return res.end();
+ }
  const s=sessions.get(c[sessionCookie]);
  const valid=s&&s.sub===boundSubject&&sessionState(s)!=='expired';
  if(u.pathname==='/auth/status'&&req.method==='GET'){
    if(!valid)return send(res,401,'expired');
-   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({state:sessionState(s),expires:s.exp,checkDue:s.checkDue}));
+   res.setHeader('Content-Type','application/json');return res.end(JSON.stringify({state:sessionState(s),expires:s.exp,checkDue:s.checkDue,idleDue:s.lastActivity+IDLE_MS}));
+ }
+ if(u.pathname==='/auth/activity'&&req.method==='POST'){
+   if(req.headers.origin!==origin||!valid||!recordActivity(s))return send(res,403,'Not authorized');
+   res.writeHead(204);return res.end();
  }
  if(u.pathname==='/auth/confirm'&&req.method==='POST'){
    if(req.headers.origin!==origin||!valid)return send(res,403,'Not authorized');
@@ -92,9 +100,10 @@ const app=createServer(async(req,res)=>{
  if(['/app','/app/assessment'].includes(u.pathname)&&req.method==='GET'){
    if(!valid)return redirect(res,'/');
    if(u.pathname==='/app/assessment')return send(res,200,assessment.replace("script-src 'unsafe-inline'","script-src 'unsafe-inline' 'self'").replace("connect-src 'none'","connect-src 'self'").replace("form-action 'none'","form-action 'self'").replace('</body>',"<script src=\"/auth/session-client.js\" defer></script>"+'</body>'),true);
-   return send(res,200,"<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>RHF private test</title><h1>RHF — authorized test session</h1><p>Synthetic information only. No company data storage is available.</p><p><a href=\"/app/assessment\">Open test assessment</a></p><form method=\"post\" action=\"/auth/logout\"><button>Sign out</button></form><script src=\"/auth/session-client.js\" defer></script></html>",true);
+   return redirect(res,'/app/assessment');
  }
  return send(res,404,'Not found');
 });
+setInterval(cleanup,15000).unref();
 app.requestTimeout=15000;app.headersTimeout=10000;
 app.listen(Number(env.PORT||8080),'127.0.0.1');
